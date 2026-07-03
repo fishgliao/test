@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>批次影片 Resize + 外框 + Endcut 工具 v2</title>
+  <style>
+    :root{--bg:#fff7f0;--card:#fff;--ink:#222;--muted:#666;--brand:#ee4d2d;--line:#f1d7cc;--ok:#188038;--bad:#d93025}
+    *{box-sizing:border-box} body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Noto Sans TC",Arial,sans-serif;background:var(--bg);color:var(--ink)}
+    header{padding:28px 20px 10px;max-width:1080px;margin:auto} h1{margin:0 0 8px;font-size:30px} p{line-height:1.6}.muted{color:var(--muted);font-size:14px}.wrap{max-width:1080px;margin:auto;padding:14px 20px 48px}.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:800px){.grid{grid-template-columns:1fr}}
+    .card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:18px;box-shadow:0 8px 25px rgba(100,55,30,.06)}
+    label{display:block;font-weight:700;margin:12px 0 6px} input,select,button,textarea{font:inherit} input[type=file],select,input[type=number]{width:100%;border:1px solid var(--line);border-radius:12px;padding:10px;background:#fff}
+    .row{display:grid;grid-template-columns:1fr 1fr;gap:10px}.checks{display:flex;gap:14px;flex-wrap:wrap}.checks label{font-weight:500;margin:4px 0;display:flex;gap:6px;align-items:center}.btn{background:var(--brand);color:#fff;border:0;border-radius:14px;padding:13px 18px;font-weight:800;cursor:pointer}.btn:disabled{opacity:.5;cursor:not-allowed}.btn2{background:#fff;color:var(--brand);border:1px solid var(--brand)}
+    progress{width:100%;height:18px}.log{height:260px;overflow:auto;background:#1f1f1f;color:#e9e9e9;border-radius:14px;padding:12px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;white-space:pre-wrap}.status{padding:10px 12px;border-radius:12px;background:#fff3e7;border:1px solid #ffd6bf}.ok{color:var(--ok)}.bad{color:var(--bad)}.small{font-size:12px}.pill{display:inline-block;padding:4px 8px;border-radius:999px;background:#fff0e9;color:var(--brand);font-size:12px;font-weight:700}.files{font-size:13px;line-height:1.8}</style>
+</head>
+<body>
+<header>
+  <span class="pill">v2 GitHub Pages 修正版</span>
+  <h1>批次影片 Resize + 外框 + Endcut 工具</h1>
+  <p class="muted">本工具在瀏覽器本機處理影片，不會上傳到伺服器。支援 16:9 / 9:16 影片批次轉成 1:1、16:9、9:16，並可套用外框圖與 Endcut 圖，最後批次下載 ZIP。</p>
+</header>
+<div class="wrap">
+  <div class="grid">
+    <section class="card">
+      <h2>1. 上傳素材</h2>
+      <label>影片檔案，可多選 MP4 / MOV / WebM</label>
+      <input id="videos" type="file" accept="video/*" multiple>
+      <label>外框圖 PNG，可透明，可不選</label>
+      <input id="frame" type="file" accept="image/png,image/jpeg,image/webp">
+      <label>Endcut 圖，可不選</label>
+      <input id="endcut" type="file" accept="image/png,image/jpeg,image/webp">
+      <div id="fileInfo" class="files muted"></div>
+    </section>
+    <section class="card">
+      <h2>2. 輸出設定</h2>
+      <label>輸出尺寸</label>
+      <div class="checks">
+        <label><input type="checkbox" class="ratio" value="1:1" checked> 1:1 1080×1080</label>
+        <label><input type="checkbox" class="ratio" value="9:16" checked> 9:16 1080×1920</label>
+        <label><input type="checkbox" class="ratio" value="16:9"> 16:9 1920×1080</label>
+      </div>
+      <div class="row">
+        <div><label>影片縮放模式</label><select id="fit"><option value="cover">Cover：填滿裁切</option><option value="contain">Contain：完整保留，加黑邊</option></select></div>
+        <div><label>Endcut 秒數</label><input id="endDur" type="number" min="0.5" step="0.5" value="2"></div>
+      </div>
+      <div class="row">
+        <div><label>CRF 畫質，越低越清楚</label><input id="crf" type="number" min="18" max="32" value="23"></div>
+        <div><label>Preset</label><select id="preset"><option>ultrafast</option><option selected>veryfast</option><option>fast</option><option>medium</option></select></div>
+      </div>
+      <p class="muted small">建議先用 1–3 支短片測試。瀏覽器本機轉檔很吃記憶體，長片或大量影片建議分批。</p>
+    </section>
+  </div>
+  <section class="card" style="margin-top:16px">
+    <h2>3. 執行</h2>
+    <div id="isolation" class="status">檢查跨源隔離狀態中...</div>
+    <p><button id="start" class="btn">開始批次轉檔</button> <button id="clear" class="btn btn2">清除紀錄</button></p>
+    <progress id="progress" max="100" value="0"></progress>
+    <p id="progressText" class="muted">尚未開始</p>
+    <div id="downloads"></div>
+    <h3>Log</h3>
+    <div id="log" class="log"></div>
+  </section>
+</div>
+<script>
+// GitHub Pages cannot set COOP/COEP headers directly, so we install a service worker.
+(async()=>{
+  if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+    try {
+      await navigator.serviceWorker.register('./coi-serviceworker.js');
+      if (!crossOriginIsolated && !sessionStorage.getItem('coiReloaded')) {
+        sessionStorage.setItem('coiReloaded','1');
+        location.reload();
+      }
+    } catch(e) { console.warn('COI service worker register failed', e); }
+  }
+})();
+</script>
+<script type="module">
+const $ = (id)=>document.getElementById(id);
+const logBox=$('log'), progress=$('progress'), progressText=$('progressText'), startBtn=$('start');
+let FFmpegClass, fetchFile, toBlobURL, JSZipMod, ffmpeg;
+const sizeMap={ '1:1':{w:1080,h:1080,suffix:'1x1'}, '9:16':{w:1080,h:1920,suffix:'9x16'}, '16:9':{w:1920,h:1080,suffix:'16x9'} };
+function log(s){ logBox.textContent += `[${new Date().toLocaleTimeString()}] ${s}\n`; logBox.scrollTop=logBox.scrollHeight; }
+function setProgress(done,total,msg){ progress.value = total? Math.round(done/total*100):0; progressText.textContent = msg || `${done}/${total}`; }
+function safeName(name){ return name.replace(/\.[^.]+$/,'').replace(/[^a-zA-Z0-9_\-\u4e00-\u9fff]+/g,'_').slice(0,70); }
+function getRatios(){ return [...document.querySelectorAll('.ratio:checked')].map(x=>x.value); }
+function updateFileInfo(){ const vids=$('videos').files; $('fileInfo').innerHTML=`影片：${vids.length} 支<br>外框圖：${$('frame').files[0]?.name||'未選'}<br>Endcut：${$('endcut').files[0]?.name||'未選'}`; }
+['videos','frame','endcut'].forEach(id=>$(id).addEventListener('change',updateFileInfo)); updateFileInfo();
+$('clear').onclick=()=>{ logBox.textContent=''; $('downloads').innerHTML=''; setProgress(0,100,'尚未開始'); };
+function checkIsolation(){
+  const el=$('isolation');
+  if (crossOriginIsolated) el.innerHTML='<b class="ok">已跨源隔離：</b>可使用 SharedArrayBuffer / ffmpeg.wasm。';
+  else el.innerHTML='<b class="bad">尚未跨源隔離：</b>請確認 <code>coi-serviceworker.js</code> 與本 HTML 在同一層，第一次開啟後重新整理一次。若仍失敗，可先測新版，因本版已把 FFmpeg Worker 轉 Blob URL。';
+} checkIsolation(); setTimeout(checkIsolation,1200);
+async function loadLibs(){
+  if (ffmpeg) return;
+  log('載入 FFmpeg wrapper / util / JSZip...');
+  const ffmpegBase='https://unpkg.com/@ffmpeg/ffmpeg@0.12.15';
+  const utilBase='https://unpkg.com/@ffmpeg/util@0.12.2';
+  const coreBase='https://unpkg.com/@ffmpeg/core@0.12.10';
+  const mod = await import(`${ffmpegBase}/dist/esm/index.js`);
+  const util = await import(`${utilBase}/dist/esm/index.js`);
+  const zipMod = await import('https://cdn.jsdelivr.net/npm/jszip@3.10.1/+esm');
+  FFmpegClass = mod.FFmpeg; fetchFile = util.fetchFile; toBlobURL = util.toBlobURL; JSZipMod = zipMod.default;
+  ffmpeg = new FFmpegClass();
+  ffmpeg.on('log', ({message})=>{ if(message && !message.includes('frame=')) log(message); });
+  ffmpeg.on('progress', ({progress: p})=>{ if(p>=0) progress.value=Math.min(99,Math.round(p*100)); });
+  log('載入 FFmpeg core，包含 classWorkerURL Blob 修正...');
+  await ffmpeg.load({
+    classWorkerURL: await toBlobURL(`${ffmpegBase}/dist/esm/worker.js`, 'text/javascript'),
+    coreURL: await toBlobURL(`${coreBase}/dist/umd/ffmpeg-core.js`, 'text/javascript'),
+    wasmURL: await toBlobURL(`${coreBase}/dist/umd/ffmpeg-core.wasm`, 'application/wasm'),
+    workerURL: await toBlobURL(`${coreBase}/dist/umd/ffmpeg-core.worker.js`, 'text/javascript')
+  });
+  log('FFmpeg 已載入完成。');
+}
+async function getDuration(file){
+  return new Promise((resolve)=>{ const v=document.createElement('video'); v.preload='metadata'; v.onloadedmetadata=()=>{ URL.revokeObjectURL(v.src); resolve(v.duration||0);}; v.onerror=()=>resolve(0); v.src=URL.createObjectURL(file); });
+}
+async function detectAudio(inputName){
+  let buf=''; const prevLogger = ({message})=>{ buf += message+'\n'; };
+  ffmpeg.on('log', prevLogger);
+  try { await ffmpeg.exec(['-i', inputName]); } catch(e) {}
+  // Cannot remove listener in current wrapper reliably; harmless, main logger still works.
+  return /Audio:/i.test(buf);
+}
+async function writeOptionalImages(frameFile,endcutFile){
+  if(frameFile) await ffmpeg.writeFile('frame_input.png', await fetchFile(frameFile));
+  if(endcutFile) await ffmpeg.writeFile('endcut_input.png', await fetchFile(endcutFile));
+}
+function mainVideoFilter(w,h,hasFrame,fit){
+  const scale = fit==='contain'
+    ? `scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,format=yuv420p`
+    : `scale=${w}:${h}:force_original_aspect_ratio=increase,crop=${w}:${h},setsar=1,format=yuv420p`;
+  if(!hasFrame) return `[0:v]${scale}[vout]`;
+  return `[0:v]${scale}[v0];[1:v]scale=${w}:${h},format=rgba[fr];[v0][fr]overlay=0:0:format=auto,format=yuv420p[vout]`;
+}
+async function makeEndcut(w,h,dur){
+  await ffmpeg.exec(['-y','-loop','1','-t',String(dur),'-i','endcut_input.png','-f','lavfi','-t',String(dur),'-i','anullsrc=channel_layout=stereo:sample_rate=44100','-vf',`scale=${w}:${h}:force_original_aspect_ratio=increase,crop=${w}:${h},setsar=1,format=yuv420p`,'-shortest','-c:v','libx264','-preset','ultrafast','-crf','23','-c:a','aac','-movflags','+faststart','endcut_tmp.mp4']);
+}
+async function processOne(videoFile, ratio, frameFile, endcutFile){
+  const {w,h,suffix}=sizeMap[ratio];
+  const fit=$('fit').value, crf=$('crf').value, preset=$('preset').value, endDur=parseFloat($('endDur').value||'2');
+  const inputName='input_'+safeName(videoFile.name)+'.mp4';
+  const mainName='main_'+suffix+'.mp4', outName=`${safeName(videoFile.name)}_${suffix}.mp4`;
+  try { await ffmpeg.deleteFile(inputName); } catch(e){}
+  await ffmpeg.writeFile(inputName, await fetchFile(videoFile));
+  const duration = await getDuration(videoFile);
+  log(`處理 ${videoFile.name} → ${ratio}，偵測音軌...`);
+  const hasAudio = await detectAudio(inputName);
+  log(hasAudio ? '偵測到原影片音軌，將保留聲音。' : '未偵測到音軌，將補上靜音音軌以利串接 Endcut。');
+  const args=['-y','-i',inputName];
+  if(frameFile) args.push('-i','frame_input.png');
+  let silentIndex=null;
+  if(!hasAudio){ silentIndex = frameFile ? 2 : 1; args.push('-f','lavfi','-t',String(Math.max(duration,0.1)),'-i','anullsrc=channel_layout=stereo:sample_rate=44100'); }
+  args.push('-filter_complex', mainVideoFilter(w,h,!!frameFile,fit), '-map','[vout]', '-map', hasAudio?'0:a:0':`${silentIndex}:a:0`, '-c:v','libx264','-preset',preset,'-crf',String(crf),'-c:a','aac','-movflags','+faststart','-shortest', mainName);
+  await ffmpeg.exec(args);
+  if(endcutFile){
+    log('產生 Endcut 並串接...');
+    await makeEndcut(w,h,endDur);
+    await ffmpeg.writeFile('concat.txt', `file '${mainName}'\nfile 'endcut_tmp.mp4'\n`);
+    try { await ffmpeg.exec(['-y','-f','concat','-safe','0','-i','concat.txt','-c','copy',outName]); }
+    catch(e){
+      log('直接 concat copy 失敗，改用重新編碼串接。');
+      await ffmpeg.exec(['-y','-f','concat','-safe','0','-i','concat.txt','-c:v','libx264','-preset',preset,'-crf',String(crf),'-c:a','aac','-movflags','+faststart',outName]);
+    }
+  } else {
+    await ffmpeg.writeFile(outName, await ffmpeg.readFile(mainName));
+  }
+  const data = await ffmpeg.readFile(outName);
+  // cleanup best effort
+  for (const f of [inputName,mainName,outName,'concat.txt','endcut_tmp.mp4']) { try{ await ffmpeg.deleteFile(f); }catch(e){} }
+  return { name: outName, data };
+}
+startBtn.onclick=async()=>{
+  startBtn.disabled=true; $('downloads').innerHTML=''; logBox.textContent='';
+  try{
+    const videos=[...$('videos').files], frameFile=$('frame').files[0]||null, endcutFile=$('endcut').files[0]||null, ratios=getRatios();
+    if(!videos.length) throw new Error('請先上傳至少一支影片。');
+    if(!ratios.length) throw new Error('請至少選擇一種輸出尺寸。');
+    await loadLibs(); await writeOptionalImages(frameFile,endcutFile);
+    const zip=new JSZipMod(); let done=0,total=videos.length*ratios.length;
+    for(const v of videos){ for(const r of ratios){ setProgress(done,total,`處理中：${v.name} → ${r}`); const res=await processOne(v,r,frameFile,endcutFile); zip.file(res.name,res.data); done++; setProgress(done,total,`完成 ${done}/${total}`); }}
+    log('產生 ZIP...'); const blob=await zip.generateAsync({type:'blob'}); const url=URL.createObjectURL(blob);
+    $('downloads').innerHTML=`<p><a class="btn" download="batch_resize_endcut_outputs.zip" href="${url}">下載全部影片 ZIP</a></p>`;
+    setProgress(total,total,'全部完成，可下載 ZIP。'); log('全部完成。');
+  }catch(e){ log('批次中止：'+(e?.message||e)); progressText.textContent='批次中止：'+(e?.message||e); }
+  finally{ startBtn.disabled=false; }
+};
+</script>
+</body>
+</html>
